@@ -63,10 +63,12 @@ function EventDetailContent({ event, language }: { event: PortfolioEvent; langua
       {gallery.length > 0 && <div className="event-gallery-thumbnails" role="group" aria-label={text.gallery}>
         {gallery.map((item, index) => {
           const caption = localizedValue(item.caption, language)
-          // A video shows its generated poster; one uploaded before posters existed
-          // falls back to its own first frame, and only an embed keeps the play icon.
-          const poster = safeGalleryMediaUrl(item.poster_url ?? '')
-          const source = item.type === 'image' ? safeGalleryMediaUrl(item.url) : poster
+          // The small derivative when there is one. Items uploaded before derivatives
+          // existed fall back to the full-size file, or to the video's own first
+          // frame; only an embed is left with the play icon.
+          const source = safeGalleryMediaUrl(item.thumb_url ?? '')
+            ?? safeGalleryMediaUrl(item.poster_url ?? '')
+            ?? (item.type === 'image' ? safeGalleryMediaUrl(item.url) : null)
           const frameFallback = !source && item.type === 'video' ? safeGalleryMediaUrl(item.url) : null
           return <button className={`event-gallery-thumb${activeMediaId === item.id ? ' is-active' : ''}`} type="button" key={item.id} onClick={() => setActiveMediaId(item.id)} aria-pressed={activeMediaId === item.id} aria-label={`${text.mediaItem} ${index + 1}: ${caption || title}`}>
             {source

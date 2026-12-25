@@ -8,7 +8,7 @@ import {
   fetchAdminEvents,
   savePortfolioEvent,
   uploadContentMedia,
-  uploadVideoPoster,
+  uploadMediaDerivatives,
 } from '@/lib/site-content-api'
 import { DEFAULT_EVENTS, SITE_LANGUAGES, type Locale, type PortfolioEvent } from '@/lib/site-content'
 import { normalizeEventEmbedUrl } from '@/lib/event-media'
@@ -129,7 +129,7 @@ function EventForm({ event, loading, onSave, onDelete, onCancel }: {
     try {
       for (const file of files) {
         const uploaded = await uploadContentMedia(file, 'events')
-        const posterUrl = uploaded.type === 'video' ? await uploadVideoPoster(file, 'events') : null
+        const { thumb_url, poster_url } = await uploadMediaDerivatives(file, 'events')
         setDraft((current) => ({
           ...current,
           gallery_media: [...current.gallery_media, {
@@ -137,7 +137,8 @@ function EventForm({ event, loading, onSave, onDelete, onCancel }: {
             type: uploaded.type,
             url: uploaded.url,
             caption: { en: '', es: '', pt: '' },
-            poster_url: posterUrl,
+            poster_url,
+            thumb_url,
           }],
         }))
       }

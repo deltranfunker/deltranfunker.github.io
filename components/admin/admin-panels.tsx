@@ -4,6 +4,7 @@ import { useEffect, useId, useState, type FormEvent, type ChangeEvent } from 're
 import { Check, Upload } from 'lucide-react'
 import useSWR from 'swr'
 import EventsEditor from '@/components/admin/events-editor'
+import MediaOptimizerPanel from '@/components/admin/media-optimizer-panel'
 import { fetchAdminSettings, saveSiteSettings, uploadContentMedia } from '@/lib/site-content-api'
 import {
   DEFAULT_SITE_SETTINGS,
@@ -13,14 +14,15 @@ import {
   type SiteSettings,
 } from '@/lib/site-content'
 
-export type AdminSection = 'hero' | 'events' | 'about' | 'contact'
+export type AdminSection = 'hero' | 'events' | 'about' | 'contact' | 'media'
 
 export function AdminPanels({ section }: { section: AdminSection }) {
   if (section === 'events') return <EventsEditor />
+  if (section === 'media') return <MediaOptimizerPanel />
   return <SettingsWorkspace section={section} />
 }
 
-function SettingsWorkspace({ section }: { section: Exclude<AdminSection, 'events'> }) {
+function SettingsWorkspace({ section }: { section: Exclude<AdminSection, 'events' | 'media'> }) {
   const { data: settings = DEFAULT_SITE_SETTINGS, error, isLoading, mutate } = useSWR('deltran-admin-settings', fetchAdminSettings, {
     fallbackData: DEFAULT_SITE_SETTINGS,
     shouldRetryOnError: false,

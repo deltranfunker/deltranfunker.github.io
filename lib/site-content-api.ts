@@ -8,7 +8,18 @@ import {
   type SiteSettings,
 } from '@/lib/site-content'
 import { getSupabaseBrowserClient } from '@/lib/supabase/client'
-import { captureVideoPoster } from '@/lib/video-thumbnail'
+import { captureVideoFrame } from '@/lib/video-thumbnail'
+import {
+  POSTER_MAX_EDGE,
+  POSTER_QUALITY,
+  THUMBNAIL_MAX_EDGE,
+  THUMBNAIL_QUALITY,
+  WEB_IMAGE_MAX_EDGE,
+  WEB_IMAGE_QUALITY,
+  encodeCanvas,
+  renderImageVariant,
+  scaleToCanvas,
+} from '@/lib/image-resize'
 
 export type AdminAccess =
   | { status: 'setup-needed' }
@@ -169,6 +180,7 @@ function collectEventMediaUrls(event: Pick<PortfolioEvent, 'media_url' | 'galler
     // An embed lives on YouTube or Vimeo; only its generated poster is ours.
     if (item.type !== 'embed') urls.push(item.url)
     if (item.poster_url) urls.push(item.poster_url)
+    if (item.thumb_url) urls.push(item.thumb_url)
   }
   return urls
 }
@@ -303,7 +315,18 @@ export async function uploadContentMedia(file: File, area: 'hero' | 'events') {
   if (!allowedTypes.has(file.type)) throw new Error('Use a JPG, PNG, WebP, GIF, AVIF, MP4, or WebM file.')
 
   const extension = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'media'
-  const url = await uploadMediaBlob(client, file, area, extension, file.type)
+
+  // Event stills are re-encoded for the web here so nobody has to remember to export
+  // them that way, and fall back to the file as picked whenever that would not
+  // actually be lighter. The hero background is uploaded exactly as chosen.
+  const webVariant = area === 'events' && !file.type.startsWith('video/')
+    ? await renderImageVariant(file, WEB_IMAGE_MAX_EDGE, WEB_IMAGE_QUALITY)
+    : null
+  const source = webVariant && webVariant.blob.size < file.size
+    ? webVariant
+    : { blob: file as Blob, extension, contentType: file.type }
+
+  const url = await uploadMediaBlob(client, source.blob, area, source.extension, source.contentType)
   if (!url) throw new Error('Media upload failed. Confirm that your GitHub account is authorized.')
 
   return {
@@ -330,14 +353,60 @@ async function uploadMediaBlob(
   return client.storage.from(MEDIA_BUCKET).getPublicUrl(data.path).data.publicUrl
 }
 
-// Returns null rather than throwing: a video without a poster still plays, so a failed
-// capture must not take the upload down with it.
-export async function uploadVideoPoster(file: File, area: 'hero' | 'events'): Promise<string | null> {
+// For the re-optimization pass, which builds its blobs from media already in storage
+// rather than from a file the admin just picked.
+export async function uploadOptimizedBlob(
+  blob: Blob,
+  area: 'hero' | 'events',
+  extension: string,
+  contentType: string,
+): Promise<string | null> {
   const client = getSupabaseBrowserClient()
   if (!client) return null
+  return uploadMediaBlob(client, blob, area, extension, contentType)
+}
 
-  const poster = await captureVideoPoster(file)
-  if (!poster) return null
+async function encodeFromCanvas(canvas: HTMLCanvasElement, maxEdge: number, quality: number) {
+  const scaled = scaleToCanvas(canvas, canvas.width, canvas.height, maxEdge)
+  return scaled ? encodeCanvas(scaled, quality) : null
+}
 
-  return uploadMediaBlob(client, poster, area, 'jpg', 'image/jpeg')
+// The small artwork the gallery strip shows, plus a cover for the video player. Both
+// are optional by design: a missing derivative degrades to a heavier preview, while
+// throwing here would lose an upload that already succeeded.
+export async function uploadMediaDerivatives(
+  file: File,
+  area: 'hero' | 'events',
+): Promise<{ thumb_url: string | null; poster_url: string | null }> {
+  const nothing = { thumb_url: null, poster_url: null }
+  const client = getSupabaseBrowserClient()
+  if (!client) return nothing
+
+  try {
+    if (file.type.startsWith('video/')) {
+      // Decode the video once and cut both sizes from the same frame.
+      const frame = await captureVideoFrame(file)
+      if (!frame) return nothing
+
+      const [poster, thumb] = await Promise.all([
+        encodeFromCanvas(frame, POSTER_MAX_EDGE, POSTER_QUALITY),
+        encodeFromCanvas(frame, THUMBNAIL_MAX_EDGE, THUMBNAIL_QUALITY),
+      ])
+      const [poster_url, thumb_url] = await Promise.all([
+        poster ? uploadMediaBlob(client, poster.blob, area, poster.extension, poster.contentType) : null,
+        thumb ? uploadMediaBlob(client, thumb.blob, area, thumb.extension, thumb.contentType) : null,
+      ])
+      return { poster_url, thumb_url }
+    }
+
+    const thumb = await renderImageVariant(file, THUMBNAIL_MAX_EDGE, THUMBNAIL_QUALITY)
+    if (!thumb) return nothing
+
+    return {
+      poster_url: null,
+      thumb_url: await uploadMediaBlob(client, thumb.blob, area, thumb.extension, thumb.contentType),
+    }
+  } catch {
+    return nothing
+  }
 }

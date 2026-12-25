@@ -11,6 +11,7 @@ const sections: { id: AdminSection; index: string; label: string; description: s
   { id: 'events', index: '02', label: 'Events', description: 'Portfolio cards and localized copy' },
   { id: 'about', index: '03', label: 'About', description: 'About copy in three languages' },
   { id: 'contact', index: '04', label: 'Contact', description: 'Public contact methods' },
+  { id: 'media', index: '05', label: 'Media optimization', description: 'Re-encode media uploaded before this existed' },
 ]
 
 export default function AdminConsole() {

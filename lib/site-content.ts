@@ -12,9 +12,11 @@ export type EventGalleryMedia = {
   type: 'image' | 'video' | 'embed'
   url: string
   caption: LocalizedString
-  // Generated in the browser when a video is uploaded. Absent on older items and on
-  // embeds, which bring their own thumbnail from the provider.
+  // Generated in the browser at upload time. Absent on items uploaded before this
+  // existed, and on embeds, which bring their own artwork from the provider.
+  // poster_url is the player's cover; thumb_url is the small one for the strip.
   poster_url?: string | null
+  thumb_url?: string | null
 }
 
 export type AboutCopy = {
