@@ -8,6 +8,7 @@ import {
   type SiteSettings,
 } from '@/lib/site-content'
 import { getSupabaseBrowserClient } from '@/lib/supabase/client'
+import { captureVideoPoster } from '@/lib/video-thumbnail'
 
 export type AdminAccess =
   | { status: 'setup-needed' }
@@ -157,9 +158,93 @@ export async function saveSiteSettings(settings: SiteSettings): Promise<SiteSett
   return data as SiteSettings
 }
 
+const MEDIA_BUCKET = 'site-media'
+
+type StoredEventMedia = Pick<PortfolioEvent, 'id' | 'media_url' | 'gallery_media'>
+
+function collectEventMediaUrls(event: Pick<PortfolioEvent, 'media_url' | 'gallery_media'>): string[] {
+  const urls: string[] = []
+  if (event.media_url) urls.push(event.media_url)
+  for (const item of event.gallery_media ?? []) {
+    // An embed lives on YouTube or Vimeo; only its generated poster is ours.
+    if (item.type !== 'embed') urls.push(item.url)
+    if (item.poster_url) urls.push(item.poster_url)
+  }
+  return urls
+}
+
+// The row stores a public URL, so map it back to the object path the storage API wants.
+// Anything that is not an object of our own bucket yields null and is never deleted.
+export function storagePathFromPublicUrl(value: string | null | undefined): string | null {
+  if (!value) return null
+
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+
+  const marker = `/storage/v1/object/public/${MEDIA_BUCKET}/`
+  const index = url.pathname.indexOf(marker)
+  if (index === -1) return null
+
+  const path = decodeURIComponent(url.pathname.slice(index + marker.length))
+  return path || null
+}
+
+async function collectReferencedPaths(client: SupabaseBrowserClient, ignoreEventId?: string) {
+  const referenced = new Set<string>()
+
+  const [eventsResult, settingsResult] = await Promise.all([
+    client.from('events').select('id,media_url,gallery_media'),
+    client.from('site_settings').select('hero_media_url').eq('id', 'primary').maybeSingle(),
+  ])
+  if (eventsResult.error || settingsResult.error) return null
+
+  for (const row of (eventsResult.data ?? []) as StoredEventMedia[]) {
+    if (ignoreEventId && row.id === ignoreEventId) continue
+    for (const url of collectEventMediaUrls(row)) {
+      const path = storagePathFromPublicUrl(url)
+      if (path) referenced.add(path)
+    }
+  }
+
+  const heroPath = storagePathFromPublicUrl((settingsResult.data as { hero_media_url: string | null } | null)?.hero_media_url)
+  if (heroPath) referenced.add(heroPath)
+
+  return referenced
+}
+
+// Deleting from storage is permanent, so drop a file only once nothing else points at
+// it. A cleanup that fails is never surfaced: the row change it follows already stuck,
+// and reporting it as a failed save would be a lie.
+async function deleteUnusedMedia(client: SupabaseBrowserClient, urls: string[], ignoreEventId?: string) {
+  const paths = [...new Set(urls.map(storagePathFromPublicUrl).filter((path): path is string => Boolean(path)))]
+  if (!paths.length) return
+
+  try {
+    const referenced = await collectReferencedPaths(client, ignoreEventId)
+    if (!referenced) return
+
+    const removable = paths.filter((path) => !referenced.has(path))
+    if (!removable.length) return
+
+    await client.storage.from(MEDIA_BUCKET).remove(removable)
+  } catch {
+    // Leaving a file behind is recoverable; interrupting the caller is not.
+  }
+}
+
 export async function savePortfolioEvent(event: PortfolioEvent): Promise<PortfolioEvent> {
   const client = getSupabaseBrowserClient()
   if (!client) throw new Error('Supabase is not configured.')
+
+  // Read the stored media before overwriting it, so whatever this save drops can be
+  // deleted from storage afterwards.
+  const previous = event.id
+    ? ((await client.from('events').select('id,media_url,gallery_media').eq('id', event.id).maybeSingle()).data as StoredEventMedia | null)
+    : null
 
   const payload = {
     display_number: event.display_number.trim(),
@@ -181,15 +266,32 @@ export async function savePortfolioEvent(event: PortfolioEvent): Promise<Portfol
     : await client.from('events').insert(payload).select(EVENT_COLUMNS).single()
 
   if (result.error || !result.data) throw new Error('Could not save this event. Check that its number is unique.')
-  return result.data as PortfolioEvent
+
+  const saved = result.data as PortfolioEvent
+  if (previous) {
+    const keptPaths = new Set(
+      collectEventMediaUrls(saved).map(storagePathFromPublicUrl).filter((path): path is string => Boolean(path)),
+    )
+    const dropped = collectEventMediaUrls(previous).filter((url) => {
+      const path = storagePathFromPublicUrl(url)
+      return path ? !keptPaths.has(path) : false
+    })
+    await deleteUnusedMedia(client, dropped, saved.id)
+  }
+
+  return saved
 }
 
 export async function deletePortfolioEvent(id: string) {
   const client = getSupabaseBrowserClient()
   if (!client) throw new Error('Supabase is not configured.')
 
+  const { data: existing } = await client.from('events').select('id,media_url,gallery_media').eq('id', id).maybeSingle()
+
   const { error } = await client.from('events').delete().eq('id', id)
   if (error) throw new Error('Could not delete this event.')
+
+  if (existing) await deleteUnusedMedia(client, collectEventMediaUrls(existing as StoredEventMedia), id)
 }
 
 export async function uploadContentMedia(file: File, area: 'hero' | 'events') {
@@ -201,17 +303,41 @@ export async function uploadContentMedia(file: File, area: 'hero' | 'events') {
   if (!allowedTypes.has(file.type)) throw new Error('Use a JPG, PNG, WebP, GIF, AVIF, MP4, or WebM file.')
 
   const extension = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') || 'media'
-  const path = `${area}/${crypto.randomUUID()}.${extension}`
-  const { data, error } = await client.storage.from('site-media').upload(path, file, {
-    cacheControl: '31536000',
-    contentType: file.type,
-    upsert: false,
-  })
-  if (error || !data) throw new Error('Media upload failed. Confirm that your GitHub account is authorized.')
+  const url = await uploadMediaBlob(client, file, area, extension, file.type)
+  if (!url) throw new Error('Media upload failed. Confirm that your GitHub account is authorized.')
 
-  const { data: publicUrlData } = client.storage.from('site-media').getPublicUrl(data.path)
   return {
-    url: publicUrlData.publicUrl,
+    url,
     type: file.type.startsWith('video/') ? 'video' as const : 'image' as const,
   }
+}
+
+async function uploadMediaBlob(
+  client: SupabaseBrowserClient,
+  blob: Blob,
+  area: 'hero' | 'events',
+  extension: string,
+  contentType: string,
+) {
+  const path = `${area}/${crypto.randomUUID()}.${extension}`
+  const { data, error } = await client.storage.from(MEDIA_BUCKET).upload(path, blob, {
+    cacheControl: '31536000',
+    contentType,
+    upsert: false,
+  })
+  if (error || !data) return null
+
+  return client.storage.from(MEDIA_BUCKET).getPublicUrl(data.path).data.publicUrl
+}
+
+// Returns null rather than throwing: a video without a poster still plays, so a failed
+// capture must not take the upload down with it.
+export async function uploadVideoPoster(file: File, area: 'hero' | 'events'): Promise<string | null> {
+  const client = getSupabaseBrowserClient()
+  if (!client) return null
+
+  const poster = await captureVideoPoster(file)
+  if (!poster) return null
+
+  return uploadMediaBlob(client, poster, area, 'jpg', 'image/jpeg')
 }

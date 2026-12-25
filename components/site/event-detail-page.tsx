@@ -29,7 +29,7 @@ function GalleryVisual({ item, title }: { item: EventGalleryMedia; title: string
   if (!source) return <div className="event-gallery-invalid">Media unavailable</div>
 
   return item.type === 'video'
-    ? <video src={source} controls playsInline preload="metadata" aria-label={mediaLabel} />
+    ? <video src={source} poster={safeGalleryMediaUrl(item.poster_url ?? '') ?? undefined} controls playsInline preload="metadata" aria-label={mediaLabel} />
     : <img src={source} alt={mediaLabel} loading="lazy" decoding="async" />
 }
 
@@ -63,9 +63,17 @@ function EventDetailContent({ event, language }: { event: PortfolioEvent; langua
       {gallery.length > 0 && <div className="event-gallery-thumbnails" role="group" aria-label={text.gallery}>
         {gallery.map((item, index) => {
           const caption = localizedValue(item.caption, language)
-          const source = item.type === 'image' ? safeGalleryMediaUrl(item.url) : null
+          // A video shows its generated poster; one uploaded before posters existed
+          // falls back to its own first frame, and only an embed keeps the play icon.
+          const poster = safeGalleryMediaUrl(item.poster_url ?? '')
+          const source = item.type === 'image' ? safeGalleryMediaUrl(item.url) : poster
+          const frameFallback = !source && item.type === 'video' ? safeGalleryMediaUrl(item.url) : null
           return <button className={`event-gallery-thumb${activeMediaId === item.id ? ' is-active' : ''}`} type="button" key={item.id} onClick={() => setActiveMediaId(item.id)} aria-pressed={activeMediaId === item.id} aria-label={`${text.mediaItem} ${index + 1}: ${caption || title}`}>
-            {source ? <img src={source} alt="" loading="lazy" decoding="async" /> : <span aria-hidden="true"><Play /></span>}
+            {source
+              ? <img src={source} alt="" loading="lazy" decoding="async" />
+              : frameFallback
+                ? <video src={`${frameFallback}#t=0.1`} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" />
+                : <span aria-hidden="true"><Play /></span>}
           </button>
         })}
       </div>}

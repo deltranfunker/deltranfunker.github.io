@@ -12,6 +12,9 @@ export type EventGalleryMedia = {
   type: 'image' | 'video' | 'embed'
   url: string
   caption: LocalizedString
+  // Generated in the browser when a video is uploaded. Absent on older items and on
+  // embeds, which bring their own thumbnail from the provider.
+  poster_url?: string | null
 }
 
 export type AboutCopy = {

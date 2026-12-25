@@ -8,6 +8,7 @@ import {
   fetchAdminEvents,
   savePortfolioEvent,
   uploadContentMedia,
+  uploadVideoPoster,
 } from '@/lib/site-content-api'
 import { DEFAULT_EVENTS, SITE_LANGUAGES, type Locale, type PortfolioEvent } from '@/lib/site-content'
 import { normalizeEventEmbedUrl } from '@/lib/event-media'
@@ -128,6 +129,7 @@ function EventForm({ event, loading, onSave, onDelete, onCancel }: {
     try {
       for (const file of files) {
         const uploaded = await uploadContentMedia(file, 'events')
+        const posterUrl = uploaded.type === 'video' ? await uploadVideoPoster(file, 'events') : null
         setDraft((current) => ({
           ...current,
           gallery_media: [...current.gallery_media, {
@@ -135,6 +137,7 @@ function EventForm({ event, loading, onSave, onDelete, onCancel }: {
             type: uploaded.type,
             url: uploaded.url,
             caption: { en: '', es: '', pt: '' },
+            poster_url: posterUrl,
           }],
         }))
       }
@@ -242,7 +245,7 @@ function EventForm({ event, loading, onSave, onDelete, onCancel }: {
         return <li className="admin-gallery-item" key={item.id}>
           <div className="admin-gallery-preview">{item.type === 'embed'
             ? embedSource ? <iframe src={embedSource} title={item.caption[locale] || 'Embedded media preview'} sandbox="allow-scripts allow-same-origin allow-presentation" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" /> : <span>UNSUPPORTED EMBED</span>
-            : item.type === 'video' ? <video src={item.url} muted playsInline preload="metadata" /> : <img src={item.url} alt={item.caption[locale] || 'Gallery media preview'} />}</div>
+            : item.type === 'video' ? <video src={item.url} poster={item.poster_url ?? undefined} muted playsInline preload="metadata" /> : <img src={item.url} alt={item.caption[locale] || 'Gallery media preview'} />}</div>
           <div className="admin-gallery-item-fields"><div className="admin-field"><label htmlFor={captionId}>Caption · {SITE_LANGUAGES.find((item) => item.code === locale)?.label}</label><input id={captionId} className="admin-input" value={item.caption[locale] ?? ''} onChange={(formEvent) => updateGalleryCaption(index, formEvent.target.value)} /></div>
             <div className="admin-gallery-controls"><span className="admin-gallery-type">{item.type === 'embed' ? 'EMBED' : item.type.toUpperCase()}</span><button className="admin-icon-button" type="button" aria-label={`Move media ${index + 1} up`} onClick={() => moveGalleryItem(index, -1)} disabled={index === 0}><ArrowUp aria-hidden="true" /></button><button className="admin-icon-button" type="button" aria-label={`Move media ${index + 1} down`} onClick={() => moveGalleryItem(index, 1)} disabled={index === draft.gallery_media.length - 1}><ArrowDown aria-hidden="true" /></button><button className="admin-text-button admin-gallery-remove" type="button" onClick={() => removeGalleryItem(index)}>Remove</button></div>
           </div>
