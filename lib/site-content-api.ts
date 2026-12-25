@@ -53,9 +53,36 @@ export async function fetchPublicEvent(reference: { id?: string; displayNumber?:
   return (data as PortfolioEvent | null) ?? null
 }
 
+type SupabaseBrowserClient = NonNullable<ReturnType<typeof getSupabaseBrowserClient>>
+
+// Safety net: the OAuth callback is supposed to land on /auth/callback/, but if the
+// Supabase redirect allowlist rejects that URL, GoTrue silently falls back to the
+// project's Site URL and the ?code= ends up on whatever page that points at. Exchange
+// it here too so the sign-in still completes, then strip it from the address bar so a
+// revalidation never replays an already-used code.
+async function consumeOAuthCodeInUrl(client: SupabaseBrowserClient) {
+  if (typeof window === 'undefined') return
+
+  const params = new URLSearchParams(window.location.search)
+  const code = params.get('code')
+  if (!code) return
+
+  try {
+    await client.auth.exchangeCodeForSession(code)
+  } catch {
+    // Ignored on purpose: the access check below reports the signed-out state.
+  }
+
+  params.delete('code')
+  const query = params.toString()
+  window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`)
+}
+
 export async function getAdminAccess(): Promise<AdminAccess> {
   const client = getSupabaseBrowserClient()
   if (!client) return { status: 'setup-needed' }
+
+  await consumeOAuthCodeInUrl(client)
 
   const { data: sessionData, error: sessionError } = await client.auth.getSession()
   if (sessionError) throw new Error('Could not check the admin session.')
